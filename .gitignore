@@ -1,0 +1,14 @@
+.venv
+.venv-mlx
+__pycache__/
+*.pyc
+models
+data/*.json
+data/*.tmp
+data/voiceprint_clips/
+recorder/who-spoke-recorder
+WhoSpokeWatch.app/
+app/node_modules/
+app/dist/
+app/src-tauri/target/
+.DS_Store

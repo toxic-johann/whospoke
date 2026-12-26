@@ -4,6 +4,8 @@
 
 No bots joining your calls. No audio or transcripts ever leave your Mac.
 
+![WhoSpoke Meetings & Voiceprints](docs/screenshots/meetings.png)
+
 ## Why WhoSpoke?
 
 Most local meeting recorders stop at single-file transcription (`Speaker 1`, `Speaker 2`) and force you to re-label speakers every single meeting. WhoSpoke connects the full local loop:

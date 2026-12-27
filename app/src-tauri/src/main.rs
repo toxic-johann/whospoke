@@ -127,13 +127,6 @@ fn vibe_root() -> PathBuf {
         .or_else(|| dirs::home_dir().map(|h| h.join("Documents")))
         .unwrap_or_else(|| PathBuf::from("."));
     let primary = docs.join("WhoSpoke");
-    if primary.is_dir() {
-        return primary;
-    }
-    let legacy_vibe = docs.join("Vibe");
-    if legacy_vibe.is_dir() {
-        return legacy_vibe;
-    }
     let _ = fs::create_dir_all(&primary);
     primary
 }
@@ -181,8 +174,10 @@ fn bundled_runtime_dir() -> Option<PathBuf> {
     }
 }
 
+const RUNTIME_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 /// Sync bundled scripts + compiled Swift recorder into `target_root` so standalone `.dmg` installs
-/// work without `git clone` or Xcode Command Line Tools.
+/// work without `git clone` or Xcode Command Line Tools, and stay in sync across app upgrades.
 fn sync_bundled_runtime(target_root: &Path) -> Result<(), String> {
     let Some(src) = bundled_runtime_dir() else {
         return Ok(());
@@ -215,7 +210,22 @@ fn sync_bundled_runtime(target_root: &Path) -> Result<(), String> {
             }
         }
     }
+    let ver_json = serde_json::json!({ "version": RUNTIME_VERSION });
+    let _ = fs::write(target_root.join("runtime_version.json"), ver_json.to_string());
     Ok(())
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        return fs::metadata(path).map(|m| (m.permissions().mode() & 0o111) != 0).unwrap_or(false);
+    }
+    #[cfg(not(unix))]
+    true
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -235,16 +245,31 @@ struct RuntimeInstallState(Mutex<(bool, String)>);
 #[tauri::command]
 fn check_runtime_status(install_state: tauri::State<'_, RuntimeInstallState>) -> RuntimeStatus {
     let root = who_spoke_root();
-    // If running from standalone .app and scripts haven't been unpacked yet, unpack them immediately
-    if !root.join("who_spoke.py").is_file() {
-        let _ = sync_bundled_runtime(&root);
+    // Auto-unpack or refresh bundled scripts/recorder when running from standalone .app on first launch or upgrade
+    let needs_sync = !root.join("who_spoke.py").is_file()
+        || fs::read_to_string(root.join("runtime_version.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.get("version").and_then(|x| x.as_str()).map(str::to_string))
+            .as_deref()
+            != Some(RUNTIME_VERSION);
+    if needs_sync && bundled_runtime_dir().is_some() {
+        // Only overwrite runtime files if target is NOT a git working copy
+        if !root.join(".git").exists() {
+            let _ = sync_bundled_runtime(&root);
+        }
     }
-    let has_python = root.join(".venv/bin/python").is_file() || root.join(".venv-mlx/bin/python").is_file();
-    let has_models = root
-        .join("models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx")
-        .is_file()
-        && root.join("models/pyannote-segmentation-3-0/model.int8.onnx").is_file();
-    let has_recorder = root.join("recorder/who-spoke-recorder").is_file();
+
+    let has_python = is_executable_file(&root.join(".venv/bin/python"))
+        || is_executable_file(&root.join(".venv-mlx/bin/python"));
+    let campplus_ok = fs::metadata(root.join("models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"))
+        .map(|m| m.len() > 10_000_000)
+        .unwrap_or(false);
+    let seg_ok = fs::metadata(root.join("models/pyannote-segmentation-3-0/model.int8.onnx"))
+        .map(|m| m.len() > 1_000_000)
+        .unwrap_or(false);
+    let has_models = campplus_ok && seg_ok;
+    let has_recorder = is_executable_file(&root.join("recorder/who-spoke-recorder"));
     let (installing, log) = install_state
         .0
         .lock()
@@ -1243,14 +1268,8 @@ fn delete_person(name: String) -> Result<(), String> {
         save_people_file(&pf)?;
     }
 
-    // 2. Remove from voiceprints.json via who-spoke CLI and propagate to Vibe App Support DB
+    // 2. Remove from local voiceprints.json via who-spoke CLI
     let _ = who_spoke_cmd().args(["remove", &target]).output();
-    if let Some(home) = dirs::home_dir() {
-        let vibe_vp = home.join("Library/Application Support/github.com.thewh1teagle.vibe/voiceprints.json");
-        if vibe_vp.parent().is_some_and(|p| p.is_dir()) {
-            let _ = fs::copy(data_dir().join("voiceprints.json"), &vibe_vp);
-        }
-    }
 
     // 3. Remove from speakerNames across Vibe transcripts and mark those speaker IDs ignored
     //    so the deleted role does not bounce back into Unknown Speakers
@@ -1324,13 +1343,6 @@ fn delete_voice_sample(name: String, source: String) -> Result<(), String> {
     let tmp = vp_path.with_extension("json.tmp");
     fs::write(&tmp, serde_json::to_string_pretty(&val).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     fs::rename(&tmp, &vp_path).map_err(|e| e.to_string())?;
-
-    if let Some(home) = dirs::home_dir() {
-        let vibe_vp = home.join("Library/Application Support/github.com.thewh1teagle.vibe/voiceprints.json");
-        if vibe_vp.parent().is_some_and(|p| p.is_dir()) {
-            let _ = fs::copy(&vp_path, &vibe_vp);
-        }
-    }
     Ok(())
 }
 
@@ -1554,12 +1566,14 @@ async fn ask_assistant(
     prompt: String,
     conversation_id: Option<String>,
     active_meeting: Option<String>,
+    include_people_context: Option<bool>,
 ) -> Result<AgyReply, String> {
     let trimmed = prompt.trim().to_string();
     if trimmed.is_empty() {
         return Err("Prompt cannot be empty".to_string());
     }
     let eng = engine.trim().to_lowercase();
+    let include_people = include_people_context.unwrap_or(false);
 
     tauri::async_runtime::spawn_blocking(move || -> Result<AgyReply, String> {
         let root = who_spoke_root();
@@ -1583,20 +1597,21 @@ async fn ask_assistant(
                 .unwrap_or("qwen2.5:7b");
             let api_key = cfg.llm_api_key.as_deref().map(str::trim).unwrap_or("");
 
-            // Build local context from People Hub + active meeting (or recent meetings)
-            let people_file = load_people_file();
-            let notes_file = load_notes_file();
-            let mut ctx = String::from("You are the local WhoSpoke Meeting & People Assistant. Answer concisely in Markdown.\n");
-            if !people_file.people.is_empty() {
-                ctx.push_str("\nPeople Hub:\n");
-                for (name, meta) in &people_file.people {
-                    ctx.push_str(&format!("- {} ({}) {}\n", name, meta.role, meta.title));
+            // Build minimal context: active meeting transcript only by default; People Hub only when explicitly opted in
+            let mut ctx = String::from("You are the WhoSpoke Meeting Assistant. Answer concisely in Markdown.\n");
+            if include_people {
+                let people_file = load_people_file();
+                if !people_file.people.is_empty() {
+                    ctx.push_str("\nPeople Hub (explicitly shared by user):\n");
+                    for (name, meta) in &people_file.people {
+                        ctx.push_str(&format!("- {} ({}) {}\n", name, meta.role, meta.title));
+                    }
                 }
             }
             if let Some(folder) = active_meeting.as_deref().filter(|s| !s.is_empty()) {
                 if let Ok(detail) = get_meeting_detail(folder.to_string()) {
                     ctx.push_str(&format!(
-                        "\nActive Meeting: {} ({})\n",
+                        "\nSelected Meeting: {} ({})\n",
                         detail.summary_info.title, detail.summary_info.date
                     ));
                     if !detail.notes.summary.trim().is_empty() {
@@ -1612,15 +1627,6 @@ async fn ask_assistant(
                         }
                         chars += line.len();
                         ctx.push_str(&line);
-                    }
-                }
-            } else {
-                let meetings = scan_all_meetings(&people_file, &notes_file);
-                if !meetings.is_empty() {
-                    ctx.push_str("\nRecent Meetings:\n");
-                    for (_, _, m) in meetings.iter().take(8) {
-                        let who: Vec<&str> = m.participants.iter().map(|p| p.name.as_str()).collect();
-                        ctx.push_str(&format!("- {} | {} | {}\n", m.date, m.title, who.join(", ")));
                     }
                 }
             }
@@ -1973,7 +1979,38 @@ fn start_recording(
         .map_err(|e| format!("Failed to start recorder: {e}"))?;
 
     let stdin = child.stdin.take();
-    let stdout = child.stdout.take();
+    let stdout = child.stdout.take().ok_or_else(|| "Recorder stdout unavailable".to_string())?;
+    let mut stderr = child.stderr.take();
+
+    // Wait for the initial {"event":"started",...} handshake line before reporting recording=true
+    let mut reader = BufReader::new(stdout);
+    let mut first_line = String::new();
+    let bytes_read = reader
+        .read_line(&mut first_line)
+        .map_err(|e| format!("Failed reading recorder startup event: {e}"))?;
+
+    if bytes_read == 0 {
+        let mut err_msg = String::new();
+        if let Some(ref mut se) = stderr {
+            let _ = std::io::Read::read_to_string(se, &mut err_msg);
+        }
+        let _ = child.wait();
+        let clean = err_msg.trim();
+        return Err(if clean.is_empty() {
+            "Recorder exited immediately. Check Microphone and System Audio permissions in macOS System Settings.".to_string()
+        } else {
+            format!("Recorder failed to start: {clean}")
+        });
+    }
+
+    let parsed_start = serde_json::from_str::<serde_json::Value>(first_line.trim()).unwrap_or(serde_json::Value::Null);
+    let mic_active = parsed_start.get("micActive").and_then(|x| x.as_bool()).unwrap_or(false);
+    let sys_active = parsed_start.get("sysActive").and_then(|x| x.as_bool()).unwrap_or(false);
+    if !mic_active && !sys_active {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("Neither microphone nor system audio capture could start. Check macOS Privacy & Security permissions.".to_string());
+    }
 
     let initial = RecordingStatus {
         recording: true,
@@ -1981,40 +2018,48 @@ fn start_recording(
         elapsed: 0.0,
         mic_level: 0.0,
         sys_level: 0.0,
-        mic_active: true,
-        sys_active: true,
+        mic_active,
+        sys_active,
         engine: eng.clone(),
         error: None,
     };
     let status_arc = Arc::new(Mutex::new(initial.clone()));
     let status_reader = Arc::clone(&status_arc);
 
-    if let Some(out) = stdout {
-        std::thread::spawn(move || {
-            let reader = BufReader::new(out);
-            for line in reader.lines().map_while(Result::ok) {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
-                    if let Ok(mut st) = status_reader.lock() {
-                        if let Some(e) = v.get("elapsed").and_then(|x| x.as_f64()) {
-                            st.elapsed = e;
-                        }
-                        if let Some(m) = v.get("micLevel").and_then(|x| x.as_f64()) {
-                            st.mic_level = m;
-                        }
-                        if let Some(s) = v.get("sysLevel").and_then(|x| x.as_f64()) {
-                            st.sys_level = s;
-                        }
-                        if let Some(ma) = v.get("micActive").and_then(|x| x.as_bool()) {
-                            st.mic_active = ma;
-                        }
-                        if let Some(sa) = v.get("sysActive").and_then(|x| x.as_bool()) {
-                            st.sys_active = sa;
-                        }
+    std::thread::spawn(move || {
+        for line in reader.lines().map_while(Result::ok) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+                if let Ok(mut st) = status_reader.lock() {
+                    if v.get("event").and_then(|x| x.as_str()) == Some("stopped") {
+                        st.recording = false;
+                        break;
+                    }
+                    if let Some(e) = v.get("elapsed").and_then(|x| x.as_f64()) {
+                        st.elapsed = e;
+                    }
+                    if let Some(m) = v.get("micLevel").and_then(|x| x.as_f64()) {
+                        st.mic_level = m;
+                    }
+                    if let Some(s) = v.get("sysLevel").and_then(|x| x.as_f64()) {
+                        st.sys_level = s;
+                    }
+                    if let Some(ma) = v.get("micActive").and_then(|x| x.as_bool()) {
+                        st.mic_active = ma;
+                    }
+                    if let Some(sa) = v.get("sysActive").and_then(|x| x.as_bool()) {
+                        st.sys_active = sa;
                     }
                 }
             }
-        });
-    }
+        }
+        // Recorder stdout closed — mark stopped if it exited unexpectedly
+        if let Ok(mut st) = status_reader.lock() {
+            if st.recording {
+                st.recording = false;
+                st.error = Some("Recorder process stopped unexpectedly.".to_string());
+            }
+        }
+    });
 
     *guard = Some(ActiveRecorder {
         child,
@@ -2029,13 +2074,28 @@ fn start_recording(
 
 #[tauri::command]
 fn get_recording_status(state: tauri::State<'_, RecorderState>) -> RecordingStatus {
-    let Ok(guard) = state.0.lock() else {
+    let Ok(mut guard) = state.0.lock() else {
         return RecordingStatus::default();
     };
-    if let Some(ref rec) = *guard {
-        if let Ok(st) = rec.status.lock() {
+    let mut exited_err: Option<String> = None;
+    if let Some(ref mut rec) = *guard {
+        if let Ok(Some(exit_status)) = rec.child.try_wait() {
+            exited_err = Some(if exit_status.success() {
+                "Recorder stopped.".to_string()
+            } else {
+                format!("Recorder exited unexpectedly ({exit_status}). Check audio permissions.")
+            });
+        } else if let Ok(st) = rec.status.lock() {
             return st.clone();
         }
+    }
+    if let Some(err) = exited_err {
+        guard.take();
+        return RecordingStatus {
+            recording: false,
+            error: Some(err),
+            ..RecordingStatus::default()
+        };
     }
     RecordingStatus::default()
 }

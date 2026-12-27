@@ -22,7 +22,7 @@ Most local meeting recorders stop at single-file transcription (`Speaker 1`, `Sp
 
 ### Option 1: Standalone `.dmg` (No `git clone`, Rust, Node, or Xcode required)
 
-1. Download **`WhoSpoke_0.1.0_aarch64.dmg`** (~3 MB) from **[GitHub Releases](https://github.com/toxic-johann/whospoke/releases/latest)** and drag `WhoSpoke.app` into `/Applications`.
+1. Download **`WhoSpoke_0.1.1_aarch64.dmg`** (~3 MB) from **[GitHub Releases](https://github.com/toxic-johann/whospoke/releases/latest)** and drag `WhoSpoke.app` into `/Applications`.
 2. Because this community build is **not Apple-notarized yet**, if macOS Gatekeeper blocks the first launch, run:
    ```bash
    xattr -cr /Applications/WhoSpoke.app
@@ -61,7 +61,7 @@ cp -R app/src-tauri/target/release/bundle/macos/WhoSpoke.app /Applications/
 - **Audio Never Leaves Your Mac**: Capture, MLX transcription, diarization, and voiceprint matching are 100% local and offline.
 - **Optional AI Assistant Boundary**:
   - Using **Ollama / LM Studio** keeps prompts and transcripts **100% local**.
-  - Explicitly selecting a cloud CLI or API (**Claude Code**, **Antigravity**, **Codex**, or **Anthropic / Gemini / OpenAI API**) sends your prompt and the selected meeting's text transcript to that provider under your own credentials.
+  - Explicitly selecting a cloud CLI or API (**Claude Code**, **Antigravity**, **Codex**, or **Anthropic / Gemini / OpenAI API**) sends only your prompt and the selected meeting's text transcript by default; attaching your **People Hub** roster is **disabled by default** and requires explicitly checking `Include People Hub`.
 - **API Key & CLI Safety**: Optional API keys are stored locally in `~/.config/who-spoke/config.json` (`0600` permissions) and passed via `0600` temporary header files (never in process CLI arguments). Auto-approving CLI agent actions (`--dangerously-skip-permissions`) is **disabled by default** and must be opted into in Settings.
 
 ## Configuration (Optional Personal Overlay)

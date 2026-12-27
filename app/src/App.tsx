@@ -241,7 +241,12 @@ export default function App() {
       try {
         const st = await invoke<RecordingStatus>('get_recording_status')
         if (!active) return
-        setRecStatus(st.recording ? st : null)
+        if (!st.recording) {
+          setRecStatus(null)
+          if (st.error) setRecError(st.error)
+        } else {
+          setRecStatus(st)
+        }
       } catch {
         // ignore
       }
@@ -804,6 +809,12 @@ export default function App() {
                     </div>
                   </div>
                 </div>
+                {(!recStatus.micActive || !recStatus.sysActive) && (
+                  <div className="rounded-md bg-amber-50 px-2 py-1 text-[10px] leading-tight text-amber-800">
+                    {!recStatus.micActive && 'Mic capture unavailable. '}
+                    {!recStatus.sysActive && 'System audio unavailable (check macOS Audio Capture permission).'}
+                  </div>
+                )}
                 <button
                   type="button"
                   disabled={recBusy}

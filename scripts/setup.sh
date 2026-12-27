@@ -38,18 +38,21 @@ echo "==> [3/4] Downloading open-source offline models to models/..."
 mkdir -p "$ROOT_DIR/models"
 
 CAMPPLUS="$ROOT_DIR/models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
-if [ ! -f "$CAMPPLUS" ]; then
+if [ ! -f "$CAMPPLUS" ] || [ "$(stat -f%z "$CAMPPLUS" 2>/dev/null || echo 0)" -lt 10000000 ]; then
   echo "  -> Downloading 3D-Speaker CAM++ voiceprint model (~28 MB)..."
-  curl -L --fail -o "$CAMPPLUS" \
+  rm -f "$CAMPPLUS.part"
+  curl -L --fail -o "$CAMPPLUS.part" \
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
+  mv -f "$CAMPPLUS.part" "$CAMPPLUS"
 fi
 
 SEG_DIR="$ROOT_DIR/models/pyannote-segmentation-3-0"
-if [ ! -f "$SEG_DIR/model.int8.onnx" ]; then
+if [ ! -f "$SEG_DIR/model.int8.onnx" ] || [ "$(stat -f%z "$SEG_DIR/model.int8.onnx" 2>/dev/null || echo 0)" -lt 1000000 ]; then
   echo "  -> Downloading pyannote-segmentation-3-0 INT8 (~6 MB)..."
   TMP_TAR="$(mktemp)"
   curl -L --fail -o "$TMP_TAR" \
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-segmentation-models/sherpa-onnx-pyannote-segmentation-3-0.tar.bz2"
+  rm -rf "$SEG_DIR" "$ROOT_DIR/models/sherpa-onnx-pyannote-segmentation-3-0"
   tar -xjf "$TMP_TAR" -C "$ROOT_DIR/models"
   mv "$ROOT_DIR/models/sherpa-onnx-pyannote-segmentation-3-0" "$SEG_DIR"
   rm -f "$TMP_TAR"
@@ -57,13 +60,14 @@ fi
 
 if [ "$SKIP_SENSEVOICE" -eq 0 ]; then
   SV_DIR="$ROOT_DIR/models/sense-voice-int8"
-  if [ ! -f "$SV_DIR/model.int8.onnx" ]; then
-    echo "  -> Downloading SenseVoiceSmall INT8 for voice assistant (~230 MB)..."
+  if [ ! -f "$SV_DIR/model.int8.onnx" ] || [ "$(stat -f%z "$SV_DIR/model.int8.onnx" 2>/dev/null || echo 0)" -lt 50000000 ]; then
+    echo "  -> Downloading SenseVoiceSmall INT8-only package (~228 MB)..."
     TMP_TAR="$(mktemp)"
     curl -L --fail -o "$TMP_TAR" \
-      "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2"
+      "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2"
+    rm -rf "$SV_DIR" "$ROOT_DIR/models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"
     tar -xjf "$TMP_TAR" -C "$ROOT_DIR/models"
-    mv "$ROOT_DIR/models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17" "$SV_DIR"
+    mv "$ROOT_DIR/models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17" "$SV_DIR"
     rm -f "$TMP_TAR"
   fi
 fi

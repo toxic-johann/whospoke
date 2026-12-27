@@ -222,11 +222,35 @@ def main() -> None:
     transcript_path = meeting_dir / "transcript.vibe.json"
 
     prev_transcript = {}
+    prev_speaker_names: Dict[str, str] = {}
     if args.retranscribe and transcript_path.is_file():
         try:
             prev_transcript = json.loads(transcript_path.read_text(encoding="utf-8"))
+            if isinstance(prev_transcript.get("speakerNames"), dict):
+                prev_speaker_names = {
+                    str(k): str(v).strip()
+                    for k, v in prev_transcript["speakerNames"].items()
+                    if isinstance(v, str) and v.strip()
+                }
+            # Preserve a backup of the previous transcript before overwriting
+            bak_path = meeting_dir / "transcript.vibe.json.bak"
+            bak_path.write_text(transcript_path.read_text(encoding="utf-8"), encoding="utf-8")
         except Exception:
             prev_transcript = {}
+
+    def has_enrolled_voiceprints() -> bool:
+        vp = DATA_DIR / "voiceprints.json"
+        if not vp.is_file():
+            return False
+        try:
+            return len(json.loads(vp.read_text(encoding="utf-8")).get("speakers", {})) > 0
+        except Exception:
+            return False
+
+    def count_unknown_speakers(t_obj: dict) -> int:
+        snames = t_obj.get("speakerNames") or {}
+        ids = {s.get("speaker") for s in t_obj.get("segments", []) if s.get("speaker") is not None}
+        return sum(1 for sid in ids if not snames.get(str(sid)) or str(snames.get(str(sid))).startswith("Unknown"))
 
     meeting_label = args.title.strip() or prev_transcript.get("name", "").strip() or meeting_dir.name
     created_at = prev_transcript.get("createdAt") or datetime.now(timezone.utc).isoformat()
@@ -282,29 +306,46 @@ def main() -> None:
         os.replace(tmp_t, transcript_path)
 
         matched_list: List[str] = []
+        unknown_cnt = 0
+        vp_note = ""
         if all_segments and WHO_SPOKE_BIN.is_file():
             update_status("processing", meeting_label, "diarizing", "Separating speakers & matching voiceprints…", progress=75)
-            subprocess.run(
+            r1 = subprocess.run(
                 [str(WHO_SPOKE_BIN), "recluster", str(meeting_dir), "--apply"],
                 check=False,
                 capture_output=True,
                 text=True,
             )
-            update_status("processing", meeting_label, "identifying", "Exporting named transcript…", progress=92)
-            subprocess.run(
-                [str(WHO_SPOKE_BIN), "identify", str(meeting_dir), "--export-md", "--write-vibe-json"],
-                check=False,
-                capture_output=True,
-                text=True,
-            )
+            if has_enrolled_voiceprints():
+                update_status("processing", meeting_label, "identifying", "Exporting named transcript…", progress=92)
+                r2 = subprocess.run(
+                    [str(WHO_SPOKE_BIN), "identify", str(meeting_dir), "--export-md", "--write-vibe-json"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                if r2.returncode != 0:
+                    vp_note = " (voiceprint match skipped)"
+            else:
+                vp_note = " (no voiceprints enrolled yet)"
             try:
                 updated_t = json.loads(transcript_path.read_text(encoding="utf-8"))
+                # Preserve any prior manual speakerNames for matching speaker IDs on retranscribe
+                if args.retranscribe and prev_speaker_names:
+                    merged_names = {**prev_speaker_names, **(updated_t.get("speakerNames") or {})}
+                    updated_t["speakerNames"] = merged_names
+                    tmp_t = transcript_path.with_suffix(".json.tmp")
+                    tmp_t.write_text(json.dumps(updated_t, ensure_ascii=False, indent=2), encoding="utf-8")
+                    os.replace(tmp_t, transcript_path)
                 matched_list = sorted(set(v for v in updated_t.get("speakerNames", {}).values() if v))
+                unknown_cnt = count_unknown_speakers(updated_t)
             except Exception:
                 pass
+            if r1.returncode != 0 and not vp_note:
+                vp_note = " (diarization warning)"
 
         elapsed = time.perf_counter() - t0
-        summary_text = f"Imported in {elapsed:.1f}s ({dur_sec/60:.1f}m, {len(all_segments)} segs)"
+        summary_text = f"Done in {elapsed:.1f}s ({dur_sec/60:.1f}m, {len(all_segments)} segs){vp_note}"
         update_status(
             "idle",
             "",
@@ -315,7 +356,7 @@ def main() -> None:
                 "folder": meeting_dir.name,
                 "ok": True,
                 "matched": matched_list,
-                "unknownCount": 0,
+                "unknownCount": unknown_cnt,
                 "detail": summary_text,
                 "completedAt": datetime.now(timezone.utc).isoformat(),
             },
@@ -401,23 +442,32 @@ def main() -> None:
     os.replace(tmp_t, transcript_path)
 
     # Diarize & identify speakers
+    vp_note = ""
+    unknown_cnt = 0
     if WHO_SPOKE_BIN.is_file() and all_segments:
         if not sys_has and dur_sec >= 20.0:
             # Single-mic recording (in-person or speakerphone): run multi-speaker diarization + voiceprint ID
             update_status("processing", meeting_label, "diarizing", "Separating speakers & matching voiceprints…", progress=78)
-            subprocess.run(
+            r1 = subprocess.run(
                 [str(WHO_SPOKE_BIN), "recluster", str(meeting_dir), "--apply"],
                 check=False,
                 capture_output=True,
                 text=True,
             )
-            update_status("processing", meeting_label, "identifying", "Exporting named transcript…", progress=92)
-            subprocess.run(
-                [str(WHO_SPOKE_BIN), "identify", str(meeting_dir), "--export-md", "--write-vibe-json"],
-                check=False,
-                capture_output=True,
-                text=True,
-            )
+            if has_enrolled_voiceprints():
+                update_status("processing", meeting_label, "identifying", "Exporting named transcript…", progress=92)
+                r2 = subprocess.run(
+                    [str(WHO_SPOKE_BIN), "identify", str(meeting_dir), "--export-md", "--write-vibe-json"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                if r2.returncode != 0:
+                    vp_note = " (voiceprint match skipped)"
+            else:
+                vp_note = " (no voiceprints enrolled yet)"
+            if r1.returncode != 0 and not vp_note:
+                vp_note = " (diarization warning)"
         elif sys_segs:
             # Dual-track online meeting: keep speaker 0 = self (mic.wav) and separate all remote speakers on system.wav
             if dur_sec >= 20.0:
@@ -425,14 +475,21 @@ def main() -> None:
                 recluster_cmd = [str(WHO_SPOKE_BIN), "recluster", str(meeting_dir), "--apply"]
                 if mic_has:
                     recluster_cmd.extend(["--keep-speaker-zero", args.self_name])
-                subprocess.run(recluster_cmd, check=False, capture_output=True, text=True)
-            update_status("processing", meeting_label, "identifying", "Exporting named transcript…", progress=92)
-            subprocess.run(
-                [str(WHO_SPOKE_BIN), "identify", str(meeting_dir), "--export-md", "--write-vibe-json"],
-                check=False,
-                capture_output=True,
-                text=True,
-            )
+                r1 = subprocess.run(recluster_cmd, check=False, capture_output=True, text=True)
+                if r1.returncode != 0:
+                    vp_note = " (diarization warning)"
+            if has_enrolled_voiceprints():
+                update_status("processing", meeting_label, "identifying", "Exporting named transcript…", progress=92)
+                r2 = subprocess.run(
+                    [str(WHO_SPOKE_BIN), "identify", str(meeting_dir), "--export-md", "--write-vibe-json"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                if r2.returncode != 0 and not vp_note:
+                    vp_note = " (voiceprint match skipped)"
+            elif not vp_note:
+                vp_note = " (no voiceprints enrolled yet)"
         else:
             # Short mic-only clip (<20s): attribute to self and export md
             if not speaker_names:
@@ -440,20 +497,28 @@ def main() -> None:
                 tmp_t = transcript_path.with_suffix(".json.tmp")
                 tmp_t.write_text(json.dumps(transcript, ensure_ascii=False, indent=2), encoding="utf-8")
                 os.replace(tmp_t, transcript_path)
-            subprocess.run(
-                [str(WHO_SPOKE_BIN), "identify", str(meeting_dir), "--export-md"],
-                check=False,
-                capture_output=True,
-                text=True,
-            )
+            if has_enrolled_voiceprints():
+                subprocess.run(
+                    [str(WHO_SPOKE_BIN), "identify", str(meeting_dir), "--export-md"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
         try:
             updated_t = json.loads(transcript_path.read_text(encoding="utf-8"))
+            if args.retranscribe and prev_speaker_names:
+                merged_names = {**prev_speaker_names, **(updated_t.get("speakerNames") or {})}
+                updated_t["speakerNames"] = merged_names
+                tmp_t = transcript_path.with_suffix(".json.tmp")
+                tmp_t.write_text(json.dumps(updated_t, ensure_ascii=False, indent=2), encoding="utf-8")
+                os.replace(tmp_t, transcript_path)
             speaker_names = updated_t.get("speakerNames", speaker_names)
+            unknown_cnt = count_unknown_speakers(updated_t)
         except Exception:
             pass
 
     elapsed = time.perf_counter() - t0
-    summary_text = f"Done in {elapsed:.1f}s ({dur_sec/60:.1f}m, {len(all_segments)} segs)"
+    summary_text = f"Done in {elapsed:.1f}s ({dur_sec/60:.1f}m, {len(all_segments)} segs){vp_note}"
     update_status(
         "idle",
         "",
@@ -464,7 +529,7 @@ def main() -> None:
             "folder": meeting_dir.name,
             "ok": True,
             "matched": list(speaker_names.values()),
-            "unknownCount": 0,
+            "unknownCount": unknown_cnt,
             "detail": summary_text,
             "completedAt": datetime.now(timezone.utc).isoformat(),
         },

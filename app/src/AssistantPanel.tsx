@@ -21,10 +21,10 @@ interface AgyReply {
 }
 
 const ENGINES: { key: AssistantEngine; label: string }[] = [
+  { key: 'api', label: 'Ollama / API' },
   { key: 'claude', label: 'Claude Code' },
   { key: 'agy', label: 'Antigravity' },
   { key: 'codex', label: 'Codex' },
-  { key: 'api', label: 'Ollama / API' },
 ]
 
 const QUICK_PROMPTS = [
@@ -39,18 +39,18 @@ const STORAGE_KEY = 'who_spoke_assistant_v1'
 function loadSavedChat(): { engine: AssistantEngine; conversationId: string | null; messages: ChatMessage[] } {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return { engine: 'claude', conversationId: null, messages: [] }
+    if (!raw) return { engine: 'api', conversationId: null, messages: [] }
     const parsed = JSON.parse(raw)
     return {
       engine:
-        parsed.engine === 'agy' || parsed.engine === 'codex' || parsed.engine === 'api'
+        parsed.engine === 'claude' || parsed.engine === 'agy' || parsed.engine === 'codex' || parsed.engine === 'api'
           ? parsed.engine
-          : 'claude',
+          : 'api',
       conversationId: typeof parsed.conversationId === 'string' ? parsed.conversationId : null,
       messages: Array.isArray(parsed.messages) ? parsed.messages : [],
     }
   } catch {
-    return { engine: 'claude', conversationId: null, messages: [] }
+    return { engine: 'api', conversationId: null, messages: [] }
   }
 }
 
@@ -73,6 +73,7 @@ export function AssistantPanel({
   const [transcribing, setTranscribing] = useState(false)
   const [thinking, setThinking] = useState(false)
   const [autoSendVoice, setAutoSendVoice] = useState(true)
+  const [includePeopleContext, setIncludePeopleContext] = useState(false)
   const [copiedId, setCopiedId] = useState<string | null>(null)
 
   const recorderRef = useRef<WavRecorder | null>(null)
@@ -136,6 +137,7 @@ export function AssistantPanel({
         prompt: trimmed,
         conversationId,
         activeMeeting,
+        includePeopleContext,
       })
       if (res.conversationId) setConversationId(res.conversationId)
       setMessages((prev) => [
@@ -253,6 +255,17 @@ export function AssistantPanel({
               </button>
             ))}
           </div>
+          <label
+            className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-600 select-none"
+            title="Opt-in: attach People Hub names, roles, and titles to API prompts">
+            <input
+              type="checkbox"
+              checked={includePeopleContext}
+              onChange={(e) => setIncludePeopleContext(e.target.checked)}
+              className="rounded border-zinc-300"
+            />
+            <span>Include People Hub</span>
+          </label>
           <label className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-600 select-none">
             <input
               type="checkbox"

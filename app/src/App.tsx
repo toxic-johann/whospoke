@@ -88,6 +88,16 @@ interface AppConfig {
   cliAutoApprove?: boolean
 }
 
+interface RuntimeStatus {
+  ready: boolean
+  hasPython: boolean
+  hasModels: boolean
+  hasRecorder: boolean
+  runtimeDir: string
+  installing: boolean
+  log: string
+}
+
 export default function App() {
   const [tab, setTab] = useState<NavTab>('meetings')
   const [meetings, setMeetings] = useState<MeetingSummary[]>([])
@@ -104,6 +114,9 @@ export default function App() {
   const [appConfig, setAppConfig] = useState<AppConfig>({})
   const [wrapperDraft, setWrapperDraft] = useState('')
   const [configSaved, setConfigSaved] = useState(false)
+  const [runtimeStatus, setRuntimeStatus] = useState<RuntimeStatus | null>(null)
+  const [runtimeInstalling, setRuntimeInstalling] = useState(false)
+  const [runtimeError, setRuntimeError] = useState<string | null>(null)
   const [autoDetectMode, setAutoDetectMode] = useState<AutoDetectMode>(() => {
     const saved = localStorage.getItem('whospoke_auto_detect_mode')
     return saved === 'off' || saved === 'notify' || saved === 'auto' ? saved : 'notify'
@@ -173,6 +186,9 @@ export default function App() {
 
   useEffect(() => {
     void refreshAll()
+    void invoke<RuntimeStatus>('check_runtime_status')
+      .then((st) => setRuntimeStatus(st))
+      .catch(() => {})
     void invoke<AppConfig>('get_app_config')
       .then((cfg) => {
         setAppConfig(cfg)
@@ -180,6 +196,21 @@ export default function App() {
       })
       .catch(() => {})
   }, [])
+
+  async function handleBootstrapRuntime() {
+    setRuntimeInstalling(true)
+    setRuntimeError(null)
+    try {
+      await invoke<string>('bootstrap_runtime')
+      const st = await invoke<RuntimeStatus>('check_runtime_status')
+      setRuntimeStatus(st)
+      await refreshAll()
+    } catch (e) {
+      setRuntimeError(String(e))
+    } finally {
+      setRuntimeInstalling(false)
+    }
+  }
 
   useEffect(() => {
     if (!settingsOpen) return
@@ -715,6 +746,33 @@ export default function App() {
         </nav>
 
         <div className="mt-auto space-y-2 border-t border-zinc-200 pt-3">
+          {/* First-run standalone runtime setup card (shown only when .venv or ONNX models are missing) */}
+          {runtimeStatus && !runtimeStatus.ready && (
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+              <div className="font-semibold">One-time Local AI Setup</div>
+              <p className="mt-0.5 text-[10px] leading-snug text-amber-800">
+                Installs local Python MLX + ~265 MB open-source ONNX models into Application Support.
+              </p>
+              <button
+                type="button"
+                disabled={runtimeInstalling}
+                onClick={() => void handleBootstrapRuntime()}
+                className="mt-2 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-amber-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-amber-700 disabled:opacity-60">
+                {runtimeInstalling ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Installing…</span>
+                  </>
+                ) : (
+                  <span>Install Local Runtime</span>
+                )}
+              </button>
+              {runtimeError && (
+                <div className="mt-1.5 max-h-16 overflow-y-auto text-[10px] leading-tight text-rose-700">{runtimeError}</div>
+              )}
+            </div>
+          )}
+
           {/* Native Dual-Track Recorder */}
           <div className="rounded-xl border border-zinc-200/90 bg-white p-2.5 shadow-2xs">
             {recStatus?.recording ? (

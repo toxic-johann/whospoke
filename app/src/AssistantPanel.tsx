@@ -212,16 +212,19 @@ export function AssistantPanel({
         <div>
           <h1 className="text-base font-semibold text-zinc-900">Voice &amp; Text Assistant</h1>
           <p className="text-xs text-zinc-500">
-            SenseVoiceSmall INT8 (Offline ASR) →{' '}
+            Offline Voice Input (SenseVoiceSmall) →{' '}
             <code className="rounded bg-zinc-100 px-1">
               {engine === 'api'
-                ? 'Ollama / OpenAI API'
+                ? 'Ollama / Custom API'
                 : engine === 'agy'
-                  ? 'Antigravity (agy)'
+                  ? 'Antigravity CLI'
                   : engine === 'codex'
                     ? 'Codex CLI'
-                    : 'Claude Code'}
+                    : 'Claude Code CLI'}
             </code>
+            <span className="ml-1.5 text-[11px] text-zinc-400">
+              {engine === 'api' ? '(100% local with Ollama/LM Studio, or external API)' : '(uses your CLI provider)'}
+            </span>
             {activeMeeting && (
               <>
                 {' '}
@@ -287,9 +290,9 @@ export function AssistantPanel({
               <div className="mx-auto mb-3 flex h-11 w-11 items-center justify-center rounded-full bg-blue-50 text-blue-600">
                 <Bot className="h-5 w-5" />
               </div>
-              <h2 className="text-sm font-semibold text-zinc-900">Click Speak to talk, or type a prompt for your local CLI agent</h2>
+              <h2 className="text-sm font-semibold text-zinc-900">Click Speak to talk, or type a prompt about your meetings</h2>
               <p className="mt-1 text-xs text-zinc-500">
-                Uses offline SenseVoiceSmall INT8 speech-to-text and runs locally against your meetings, voiceprints, and People Hub.
+                Voice input is transcribed locally (SenseVoiceSmall INT8). Choose Ollama / LM Studio to keep prompts 100% offline, or use Claude Code / Antigravity / Codex / API keys.
               </p>
               <div className="mt-4 flex flex-wrap justify-center gap-2">
                 {QUICK_PROMPTS.map((qp) => (

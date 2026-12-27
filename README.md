@@ -18,27 +18,29 @@ Most local meeting recorders stop at single-file transcription (`Speaker 1`, `Sp
 - **Drag-and-Drop Audio Import**: Drop any `.m4a`, `.mp3`, `.wav`, or `.mp4` file onto the window for local transcription, diarization, and voiceprint matching.
 - **Optional Local AI Assistant**: Talk (offline SenseVoiceSmall INT8) or type against your local meeting library via **Ollama / LM Studio** (100% offline), or your own **Claude Code**, **Antigravity (`agy`)**, **Codex CLI**, or **Anthropic / Gemini / OpenAI API** credentials.
 
-## Quick Start (Recommended: Build from Source)
+## Install (macOS 14.2+, Apple Silicon)
 
-Requires **macOS 14.2+ (Apple Silicon)**, Xcode Command Line Tools (`swiftc`), Rust, and Node/pnpm.
+### Option 1: Standalone `.dmg` (No `git clone`, Rust, Node, or Xcode required)
+
+1. Download **`WhoSpoke_0.1.0_aarch64.dmg`** (~3 MB) from **[GitHub Releases](https://github.com/toxic-johann/whospoke/releases/latest)** and drag `WhoSpoke.app` into `/Applications`.
+2. Because this community build is **not Apple-notarized yet**, if macOS Gatekeeper blocks the first launch, run:
+   ```bash
+   xattr -cr /Applications/WhoSpoke.app
+   ```
+3. Open **WhoSpoke** and click **"Install Local Runtime"** in the bottom-left sidebar. This one-time step automatically sets up Python 3.12 (`uv` + MLX) and downloads the ~265 MB open-source ONNX models (`3D-Speaker CAM++`, `pyannote-segmentation-3-0`, `SenseVoiceSmall INT8`) into `~/Library/Application Support/WhoSpoke` (MLX Whisper weights ~1.6 GB download on first transcription).
+
+### Option 2: Build from Source (Recommended if you prefer inspecting/compiling everything)
+
+Requires **macOS 14.2+ (Apple Silicon)**, Xcode Command Line Tools (`swiftc`), Rust, and Node/pnpm:
 
 ```bash
 git clone https://github.com/toxic-johann/whospoke.git && cd whospoke && ./scripts/setup.sh --build-app
 ```
 
-What `./scripts/setup.sh` sets up locally:
-1. Installs `uv` (if missing) and creates a single Python 3.12 `.venv` (`sherpa-onnx`, `mlx-whisper`, `parakeet-mlx`, `numpy`).
-2. Downloads open-source ONNX models (~265 MB total: `3D-Speaker CAM++` 28 MB, `pyannote-segmentation-3-0 INT8` 6 MB, `SenseVoiceSmall INT8` 230 MB — skip SenseVoice with `--skip-sensevoice`). MLX ASR weights (~1.6 GB for Whisper `large-v3-turbo`) download on first transcription.
-3. Compiles the native Swift dual-track recorder (`recorder/who-spoke-recorder`, ~125 KB).
-4. Registers the clone path in `~/.config/who-spoke/config.json` and builds `/Applications/WhoSpoke.app` (install with `cp -R app/src-tauri/target/release/bundle/macos/WhoSpoke.app /Applications/`).
-
-### Pre-built `.dmg` (Unsigned Community Build)
-
-You can also grab the lightweight Tauri `.dmg` (~3 MB) from **[GitHub Releases](https://github.com/toxic-johann/whospoke/releases/latest)** and drag `WhoSpoke.app` into `/Applications`.
-
-> **Important notes on the `.dmg`:**
-> - **Not Apple-notarized yet**: If macOS Gatekeeper blocks first launch, run `xattr -cr /Applications/WhoSpoke.app` (or build from source above).
-> - **Local runtime still required**: The `.dmg` only bundles the native UI shell; you still need to clone this repo and run `./scripts/setup.sh` once to install the local Python MLX environment, ONNX models, and Swift recorder.
+Then install the built app:
+```bash
+cp -R app/src-tauri/target/release/bundle/macos/WhoSpoke.app /Applications/
+```
 
 ## How Cross-Meeting Voiceprints Work
 

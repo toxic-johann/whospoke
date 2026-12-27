@@ -160,13 +160,179 @@ fn who_spoke_root() -> PathBuf {
         }
     }
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
-    for rel in ["Workspace/who-spoke-oss", "Workspace/who-spoke", ".who-spoke"] {
+    for rel in ["Workspace/who-spoke-oss", "Workspace/who-spoke", "Library/Application Support/WhoSpoke"] {
         let c = home.join(rel);
         if c.join("who_spoke.py").is_file() {
             return c;
         }
     }
-    home.join(".who-spoke")
+    home.join("Library/Application Support/WhoSpoke")
+}
+
+/// Find the bundled `Contents/Resources/runtime` directory inside `WhoSpoke.app` (if running from .dmg/.app).
+fn bundled_runtime_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    // WhoSpoke.app/Contents/MacOS/who-spoke-app -> WhoSpoke.app/Contents/Resources/runtime
+    let res = exe.parent()?.parent()?.join("Resources/runtime");
+    if res.join("who_spoke.py").is_file() {
+        Some(res)
+    } else {
+        None
+    }
+}
+
+/// Sync bundled scripts + compiled Swift recorder into `target_root` so standalone `.dmg` installs
+/// work without `git clone` or Xcode Command Line Tools.
+fn sync_bundled_runtime(target_root: &Path) -> Result<(), String> {
+    let Some(src) = bundled_runtime_dir() else {
+        return Ok(());
+    };
+    fs::create_dir_all(target_root.join("recorder")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(target_root.join("scripts")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(target_root.join("data")).map_err(|e| e.to_string())?;
+
+    let files = [
+        "who_spoke.py",
+        "transcribe_recording.py",
+        "asr_sensevoice.py",
+        "watch_vibe.py",
+        "who-spoke",
+        "who-spoke-watch",
+        "recorder/who-spoke-recorder",
+        "scripts/setup.sh",
+    ];
+    for rel in files {
+        let from = src.join(rel);
+        let to = target_root.join(rel);
+        if from.is_file() {
+            let _ = fs::copy(&from, &to);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Ok(meta) = fs::metadata(&from) {
+                    let _ = fs::set_permissions(&to, fs::Permissions::from_mode(meta.permissions().mode()));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeStatus {
+    ready: bool,
+    has_python: bool,
+    has_models: bool,
+    has_recorder: bool,
+    runtime_dir: String,
+    installing: bool,
+    log: String,
+}
+
+struct RuntimeInstallState(Mutex<(bool, String)>);
+
+#[tauri::command]
+fn check_runtime_status(install_state: tauri::State<'_, RuntimeInstallState>) -> RuntimeStatus {
+    let root = who_spoke_root();
+    // If running from standalone .app and scripts haven't been unpacked yet, unpack them immediately
+    if !root.join("who_spoke.py").is_file() {
+        let _ = sync_bundled_runtime(&root);
+    }
+    let has_python = root.join(".venv/bin/python").is_file() || root.join(".venv-mlx/bin/python").is_file();
+    let has_models = root
+        .join("models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx")
+        .is_file()
+        && root.join("models/pyannote-segmentation-3-0/model.int8.onnx").is_file();
+    let has_recorder = root.join("recorder/who-spoke-recorder").is_file();
+    let (installing, log) = install_state
+        .0
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or((false, String::new()));
+
+    RuntimeStatus {
+        ready: has_python && has_models && has_recorder,
+        has_python,
+        has_models,
+        has_recorder,
+        runtime_dir: root.to_string_lossy().to_string(),
+        installing,
+        log,
+    }
+}
+
+#[tauri::command]
+async fn bootstrap_runtime(install_state: tauri::State<'_, RuntimeInstallState>) -> Result<String, String> {
+    {
+        let mut g = install_state.0.lock().map_err(|e| e.to_string())?;
+        if g.0 {
+            return Ok("Setup already in progress".to_string());
+        }
+        g.0 = true;
+        g.1 = "Preparing local runtime directory…".to_string();
+    }
+
+    let root = who_spoke_root();
+    sync_bundled_runtime(&root)?;
+    let setup_script = root.join("scripts/setup.sh");
+    if !setup_script.is_file() {
+        if let Ok(mut g) = install_state.0.lock() {
+            g.0 = false;
+            g.1 = "setup.sh not found".to_string();
+        }
+        return Err(format!("setup.sh not found at {}", setup_script.display()));
+    }
+
+    let root_clone = root.clone();
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        let path_env = format!(
+            "{}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+            dirs::home_dir()
+                .map(|h| h.join(".local/bin").to_string_lossy().to_string())
+                .unwrap_or_default()
+        );
+        Command::new("/bin/bash")
+            .arg(&setup_script)
+            .current_dir(&root_clone)
+            .env("PATH", path_env)
+            .output()
+            .map_err(|e| format!("Failed to run setup.sh: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Setup task failed: {e}"))?;
+
+    match out {
+        Ok(res) if res.status.success() => {
+            let msg = String::from_utf8_lossy(&res.stdout).trim().to_string();
+            if let Ok(mut g) = install_state.0.lock() {
+                g.0 = false;
+                g.1 = "Local runtime ready!".to_string();
+            }
+            Ok(msg)
+        }
+        Ok(res) => {
+            let err = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&res.stdout),
+                String::from_utf8_lossy(&res.stderr)
+            )
+            .trim()
+            .to_string();
+            if let Ok(mut g) = install_state.0.lock() {
+                g.0 = false;
+                g.1 = err.chars().take(300).collect();
+            }
+            Err(err)
+        }
+        Err(e) => {
+            if let Ok(mut g) = install_state.0.lock() {
+                g.0 = false;
+                g.1 = e.clone();
+            }
+            Err(e)
+        }
+    }
 }
 
 fn data_dir() -> PathBuf {
@@ -2041,6 +2207,7 @@ async fn pick_and_import_audio(engine: Option<String>) -> Result<Option<String>,
 fn main() {
     tauri::Builder::default()
         .manage(RecorderState(Mutex::new(None)))
+        .manage(RuntimeInstallState(Mutex::new((false, String::new()))))
         .invoke_handler(tauri::generate_handler![
             list_meetings,
             get_meeting_detail,
@@ -2071,6 +2238,8 @@ fn main() {
             save_app_config,
             load_assistant_history,
             save_assistant_history,
+            check_runtime_status,
+            bootstrap_runtime,
         ])
         .run(tauri::generate_context!())
         .expect("error while running WhoSpoke");

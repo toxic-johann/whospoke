@@ -21,10 +21,6 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "Error: WhoSpoke currently supports macOS 14.2+ (Apple Silicon)."
   exit 1
 fi
-if ! command -v swiftc >/dev/null 2>&1; then
-  echo "Error: Xcode Command Line Tools (swiftc) not found. Run: xcode-select --install"
-  exit 1
-fi
 
 export PATH="$HOME/.local/bin:$HOME/.local/node/bin:$HOME/.cargo/bin:$PATH"
 if ! command -v uv >/dev/null 2>&1; then
@@ -72,9 +68,16 @@ if [ "$SKIP_SENSEVOICE" -eq 0 ]; then
   fi
 fi
 
-echo "==> [4/4] Compiling native macOS dual-track recorder (Swift)..."
-swiftc -O -framework AVFoundation -framework CoreAudio -framework AudioToolbox \
-  "$ROOT_DIR/recorder/who_spoke_recorder.swift" -o "$ROOT_DIR/recorder/who-spoke-recorder"
+echo "==> [4/4] Checking native macOS dual-track recorder..."
+if [ -f "$ROOT_DIR/recorder/who_spoke_recorder.swift" ] && command -v swiftc >/dev/null 2>&1; then
+  swiftc -O -framework AVFoundation -framework CoreAudio -framework AudioToolbox \
+    "$ROOT_DIR/recorder/who_spoke_recorder.swift" -o "$ROOT_DIR/recorder/who-spoke-recorder"
+elif [ -x "$ROOT_DIR/recorder/who-spoke-recorder" ]; then
+  echo "  -> Using pre-compiled recorder binary ($ROOT_DIR/recorder/who-spoke-recorder)"
+else
+  echo "Error: Xcode Command Line Tools (swiftc) required to compile recorder. Run: xcode-select --install"
+  exit 1
+fi
 
 mkdir -p "$ROOT_DIR/data" "$HOME/Documents/WhoSpoke" "$HOME/.config/who-spoke"
 

@@ -30,6 +30,16 @@
   "bundle": {
     "active": true,
     "targets": ["app"],
-    "icon": ["icons/icon.png"]
+    "icon": ["icons/icon.png"],
+    "resources": {
+      "../../who_spoke.py": "runtime/who_spoke.py",
+      "../../transcribe_recording.py": "runtime/transcribe_recording.py",
+      "../../asr_sensevoice.py": "runtime/asr_sensevoice.py",
+      "../../watch_vibe.py": "runtime/watch_vibe.py",
+      "../../who-spoke": "runtime/who-spoke",
+      "../../who-spoke-watch": "runtime/who-spoke-watch",
+      "../../recorder/who-spoke-recorder": "runtime/recorder/who-spoke-recorder",
+      "../../scripts/setup.sh": "runtime/scripts/setup.sh"
+    }
   }
 }
